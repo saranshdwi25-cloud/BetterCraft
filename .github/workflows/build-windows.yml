@@ -13,12 +13,15 @@ permissions:
 
 jobs:
   build:
+    name: Compile BetterCraft for Windows
     runs-on: windows-latest
 
     steps:
+      # 1. Download repository
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      # 2. Install compiler and SDL2
       - name: Setup MSYS2
         uses: msys2/setup-msys2@v2
         with:
@@ -29,45 +32,86 @@ jobs:
             mingw-w64-x86_64-SDL2
             unzip
 
-      - name: Extract project ZIP
+      # 3. Extract uploaded project
+      - name: Extract BetterCraft ZIP
         shell: pwsh
         run: |
+          $zip = "betterCraft_PC_Minecraft_Controls.zip"
+
+          if (!(Test-Path $zip)) {
+            throw "Project ZIP not found: $zip"
+          }
+
           Expand-Archive `
-            -Path betterCraft_PC_Minecraft_Controls.zip `
+            -Path $zip `
             -DestinationPath extracted `
             -Force
 
+          if (!(Test-Path "extracted/betterCraft/main.cpp")) {
+            throw "main.cpp not found inside extracted project"
+          }
+
+      # 4. Compile project
       - name: Compile BetterCraft
         shell: msys2 {0}
         run: |
           cd extracted/betterCraft
 
-          g++ -std=c++17 -O2 -DNDEBUG `
-            -I/mingw64/include/SDL2 `
-            main.cpp `
-            -o BetterCraft.exe `
-            -lmingw32 `
-            -lSDL2main `
-            -lSDL2 `
-            -lopengl32 `
-            -lwinmm `
-            -limm32 `
-            -lole32 `
-            -loleaut32 `
-            -lversion `
-            -luuid `
-            -pthread `
-            -static-libgcc `
+          g++ -std=c++17 -O2 -DNDEBUG \
+            -D_REENTRANT \
+            -I/mingw64/include/SDL2 \
+            main.cpp \
+            -o BetterCraft.exe \
+            -lmingw32 \
+            -lSDL2main \
+            -lSDL2 \
+            -lopengl32 \
+            -lwinmm \
+            -limm32 \
+            -lole32 \
+            -loleaut32 \
+            -lversion \
+            -luuid \
+            -pthread \
+            -static-libgcc \
             -static-libstdc++
 
-      - name: Bundle SDL2
+          if [ ! -f BetterCraft.exe ]; then
+            echo "Compilation failed!"
+            exit 1
+          fi
+
+          echo "Compilation successful!"
+
+      # 5. Copy required SDL2 runtime
+      - name: Bundle SDL2 runtime
         shell: msys2 {0}
         run: |
           cp /mingw64/bin/SDL2.dll extracted/betterCraft/
 
-      - name: Upload Windows build
+      # 6. Copy project assets and executable
+      - name: Prepare release folder
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release
+
+          Copy-Item extracted/betterCraft/* release/ -Recurse -Force
+
+      # 7. Create distributable ZIP
+      - name: Package Windows build
+        shell: pwsh
+        run: |
+          Compress-Archive `
+            -Path release/* `
+            -DestinationPath BetterCraft-Windows.zip `
+            -Force
+
+      # 8. Upload compiled files
+      - name: Upload Windows executable
         uses: actions/upload-artifact@v4
         with:
           name: BetterCraft-Windows
-          path: extracted/betterCraft/
+          path: |
+            release/
+            BetterCraft-Windows.zip
           retention-days: 30

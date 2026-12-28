@@ -1,10 +1,11 @@
-
-name: BetterCraft Windows Build
+name: BetterCraft - Windows Build
 
 on:
   workflow_dispatch:
   push:
-    branches: [main, master]
+    branches:
+      - main
+      - master
 
 permissions:
   contents: read
@@ -15,10 +16,12 @@ jobs:
     runs-on: windows-latest
 
     steps:
+      # 1. Download repository
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup MSYS2
+      # 2. Install compiler and SDL2
+      - name: Install MSYS2
         uses: msys2/setup-msys2@v2
         with:
           msystem: MINGW64
@@ -27,35 +30,54 @@ jobs:
             mingw-w64-x86_64-gcc
             mingw-w64-x86_64-SDL2
 
-      - name: Extract project ZIP
+      # 3. Extract latest project ZIP
+      - name: Extract BetterCraft
         shell: pwsh
         run: |
-          Expand-Archive `
-            -Path betterCraft_PC_Minecraft_Controls.zip `
-            -DestinationPath extracted `
-            -Force
+          $zip = "betterCraft_AutoScreenResolution.zip"
 
-          if (!(Test-Path "extracted/betterCraft/main.cpp")) {
-            throw "main.cpp not found!"
+          if (!(Test-Path $zip)) {
+            throw "Project ZIP not found!"
           }
 
-      # Windows-specific compatibility fixes
-      - name: Apply Windows compatibility patches
+          Expand-Archive $zip extracted -Force
+
+          if (!(Test-Path "extracted/betterCraft/main.cpp")) {
+            throw "main.cpp missing!"
+          }
+
+      # 4. Apply Windows compatibility fixes
+      - name: Apply Windows patches
         shell: pwsh
         run: |
 
-          # Replace Linux-only crash handler
+          $root = "extracted/betterCraft"
+
+          # Windows compatibility header
           @'
           #pragma once
-          #ifdef _WIN32
+          #ifndef NOMINMAX
+          #define NOMINMAX
+          #endif
+          #include <windows.h>
+          #undef near
+          #undef far
+          #include <direct.h>
+          #define mkdir(path, mode) _mkdir(path)
+          '@ | Set-Content "$root/win_compat.h"
 
+          # Preserve Android crash handler.
+          $crash = Get-Content "$root/crash_guard.h" -Raw
+
+          $windowsCrash = @'
+          #ifdef _WIN32
+          #pragma once
           #include <windows.h>
           #include <cstdio>
           #include <cstdlib>
           #include <exception>
 
           namespace CrashGuard {
-
           inline const char* currentStage = "start";
 
           inline void stage(const char* s) {
@@ -64,29 +86,24 @@ jobs:
 
           inline LONG WINAPI handler(EXCEPTION_POINTERS* p) {
               FILE* f = std::fopen("betterCraft.log", "a");
-
               if (f) {
                   std::fprintf(f,
-                      "[CRASH] Windows exception: 0x%08lX stage=%s\n",
+                      "[CRASH] Exception 0x%08lX stage=%s\n",
                       p->ExceptionRecord->ExceptionCode,
                       currentStage);
-
                   std::fclose(f);
               }
-
               return EXCEPTION_EXECUTE_HANDLER;
           }
 
           inline void terminateHandler() {
               FILE* f = std::fopen("betterCraft.log", "a");
-
               if (f) {
                   std::fprintf(f,
-                      "[CRASH] Unhandled C++ exception stage=%s\n",
+                      "[CRASH] Unhandled exception stage=%s\n",
                       currentStage);
                   std::fclose(f);
               }
-
               std::abort();
           }
 
@@ -94,16 +111,15 @@ jobs:
               SetUnhandledExceptionFilter(handler);
               std::set_terminate(terminateHandler);
           }
-
           }
-
           #else
-          #include "crash_guard_android.h"
-          #endif
-          '@ | Set-Content extracted/betterCraft/crash_guard.h
+          '@
 
-          # Fix getcwd on Windows
-          $logger = "extracted/betterCraft/logger.h"
+          $windowsCrash + $crash + "`n#endif`n" |
+            Set-Content "$root/crash_guard.h"
+
+          # logger.h: replace Linux-only unistd include
+          $logger = "$root/logger.h"
           $content = Get-Content $logger -Raw
 
           $content = $content.Replace(
@@ -113,8 +129,8 @@ jobs:
 
           Set-Content $logger $content
 
-          # Fix Linux-only thread priority
-          $horizon = "extracted/betterCraft/rendering/horizon.h"
+          # horizon.h: Linux thread-priority functions
+          $horizon = "$root/rendering/horizon.h"
           $content = Get-Content $horizon -Raw
 
           $content = $content.Replace(
@@ -129,13 +145,18 @@ jobs:
 
           Set-Content $horizon $content
 
+      # 5. Compile using MinGW
       - name: Compile BetterCraft
         shell: msys2 {0}
         run: |
           cd extracted/betterCraft
 
-          g++ -std=c++17 -O2 -DNDEBUG \
+          g++ \
+            -std=c++17 \
+            -O2 \
+            -DNDEBUG \
             -D_REENTRANT \
+            -include win_compat.h \
             -I/mingw64/include/SDL2 \
             main.cpp \
             -o BetterCraft.exe \
@@ -153,14 +174,21 @@ jobs:
             -static-libgcc \
             -static-libstdc++
 
-          test -f BetterCraft.exe
+          if [ ! -f BetterCraft.exe ]; then
+            echo "BUILD FAILED!"
+            exit 1
+          fi
 
-      - name: Bundle SDL2
+          echo "BUILD SUCCESSFUL!"
+
+      # 6. Bundle SDL2
+      - name: Bundle runtime
         shell: msys2 {0}
         run: |
           cp /mingw64/bin/SDL2.dll extracted/betterCraft/
 
-      - name: Package Windows build
+      # 7. Package game
+      - name: Package Windows game
         shell: pwsh
         run: |
           Compress-Archive `
@@ -168,12 +196,10 @@ jobs:
             -DestinationPath BetterCraft-Windows.zip `
             -Force
 
-      - name: Upload Windows build
+      # 8. Upload executable
+      - name: Upload Windows Build
         uses: actions/upload-artifact@v4
         with:
           name: BetterCraft-Windows
-          path: |
-            extracted/betterCraft/BetterCraft.exe
-            extracted/betterCraft/SDL2.dll
-            BetterCraft-Windows.zip
+          path: BetterCraft-Windows.zip
           retention-days: 30
